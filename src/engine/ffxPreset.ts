@@ -1537,11 +1537,18 @@ export function scanAsciiMatchTokens(bytes: Uint8Array): string[] {
     found.add(m[0].trim());
   }
 
-  const nonZero = new Uint8Array(bytes.filter((b) => b !== 0));
-  const compactText = new TextDecoder('latin1').decode(nonZero);
-  while ((m = regex.exec(compactText)) !== null) {
-    found.add(m[0].trim());
+  // UTF-16 strings (ASCII chars interleaved with NULs): scan each byte parity separately so
+  // neighbouring chunk ids / strings never get glued onto a match name.
+  for (const parity of [0, 1]) {
+    const half = new Uint8Array(Math.ceil((bytes.length - parity) / 2));
+    for (let i = parity, j = 0; i < bytes.length; i += 2, j++) half[j] = bytes[i];
+    const halfText = new TextDecoder('latin1').decode(half);
+    regex.lastIndex = 0;
+    while ((m = regex.exec(halfText)) !== null) {
+      found.add(m[0].trim());
+    }
   }
+  regex.lastIndex = 0;
 
   return Array.from(found);
 }
@@ -2743,52 +2750,88 @@ export function convertParsedFFXToPreset(parsed: ParsedFFX, fileName: string): A
   };
 }
 
-export async function parseFfxFile(file: File): Promise<AlteoFfxPreset> {
-  let parsed: ParsedFFX;
+function isEmptyFfxPreset(p: AlteoFfxPreset): boolean {
+  return p.effects.length === 0 && Object.keys(p.propertyKeyframes).length === 0 && !p.timeRemap;
+}
+
+function parseAlteoJsonPreset(text: string, fileName: string): AlteoFfxPreset | null {
+  const trimmed = text.trim();
+  if (!trimmed.startsWith('{')) return null;
   try {
-    parsed = await parseFFXFile(file);
-    console.log("ParsedFFX JSON:", JSON.stringify(parsed, null, 2));
-  } catch (err: any) {
-    const errMsg = "FFX Error: " + (err?.message || String(err));
-    alert(errMsg);
-    throw err;
+    const json = JSON.parse(trimmed);
+    if (!json || typeof json !== 'object' || !Array.isArray(json.effects)) return null;
+    const propertyKeyframes =
+      json.propertyKeyframes && typeof json.propertyKeyframes === 'object' ? json.propertyKeyframes : {};
+    return {
+      ...json,
+      id: `ffx_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+      name:
+        (typeof json.name === 'string' && json.name.trim()) ||
+        fileName.replace(/\.[^.]+$/, '') ||
+        'Imported Preset',
+      category: 'Imported',
+      sourceFormat: 'alteo-ffx-json',
+      description: typeof json.description === 'string' ? json.description : 'Imported Alteo preset',
+      createdAt: Date.now(),
+      isBuiltin: false,
+      duration: Number.isFinite(json.duration) && json.duration > 0 ? json.duration : 1,
+      effects: json.effects,
+      propertyKeyframes,
+    } as AlteoFfxPreset;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Imports an After Effects .ffx (binary RIFX/RIFF), an Alteo JSON preset, or a text/XML/JSX preset.
+ * Never shows popups or logs the file; failures surface as thrown Errors with a readable message.
+ */
+export async function parseFfxFile(file: File): Promise<AlteoFfxPreset> {
+  const buffer = await file.arrayBuffer();
+  if (buffer.byteLength === 0) {
+    throw new Error(`${file.name} is empty.`);
+  }
+  const bytes = new Uint8Array(buffer);
+  const text = new TextDecoder('utf-8', { fatal: false }).decode(
+    bytes.subarray(0, Math.min(bytes.byteLength, 4 * 1024 * 1024))
+  );
+
+  const json = parseAlteoJsonPreset(text, file.name);
+  if (json) return json;
+
+  let binaryPreset: AlteoFfxPreset | null = null;
+  let binaryError: Error | null = null;
+  try {
+    binaryPreset = parseBinaryFfxBuffer(buffer, file.name);
+  } catch (err) {
+    binaryError = err instanceof Error ? err : new Error(String(err));
+  }
+  if (binaryPreset && !isEmptyFfxPreset(binaryPreset)) {
+    return binaryPreset;
   }
 
-  const effectNamesList = parsed.effects.map((e) =>
-    e.isThirdParty ? `${e.matchName} (Third-Party)` : e.matchName
+  const textPreset = parseTextOrXmlFfxFallback(bytes, text, file.name);
+  if (textPreset && !isEmptyFfxPreset(textPreset)) {
+    return textPreset;
+  }
+
+  if (binaryPreset) {
+    const plugins = binaryPreset.thirdPartyPlugins?.length
+      ? ` Third-party plugins found: ${binaryPreset.thirdPartyPlugins.join(', ')}.`
+      : '';
+    const seen = binaryPreset.rawMatchNames?.length
+      ? ` Detected: ${binaryPreset.rawMatchNames.slice(0, 6).join(', ')}.`
+      : '';
+    throw new Error(
+      `${file.name} has no effects or animated properties Alteo can import.${seen}${plugins}`
+    );
+  }
+  throw new Error(
+    binaryError
+      ? `${file.name} is not a valid .ffx preset (${binaryError.message})`
+      : `${file.name} is not a valid .ffx preset.`
   );
-  const effectNamesText = effectNamesList.length > 0 ? effectNamesList.join(', ') : 'None';
-
-  const transformPropsList = parsed.transforms.map((t) => t.matchName);
-  const allTransformNames =
-    transformPropsList.length > 0
-      ? transformPropsList
-      : parsed.allProperties
-          .filter((p) => /Position|Scale|Rotate|Opacity/i.test(p.matchName))
-          .map((p) => p.matchName);
-  const transformPropsText =
-    allTransformNames.length > 0
-      ? Array.from(new Set(allTransformNames)).join(', ')
-      : 'None';
-
-  const decodedValues = parsed.allProperties.flatMap((p) => [
-    ...p.staticValues,
-    ...p.keyframes.flatMap((k) => k.values),
-  ]);
-  const decodedValuesText =
-    decodedValues.length > 0
-      ? `${decodedValues.length} value(s) [${decodedValues.slice(0, 8).join(', ')}${decodedValues.length > 8 ? '...' : ''}]`
-      : 'None';
-
-  alert(
-    `FFX Loaded: ${file.name}\n\n` +
-      `Effects (${parsed.effects.length}): ${effectNamesText}\n` +
-      `Transforms (${allTransformNames.length}): ${transformPropsText}\n` +
-      `Decoded Values: ${decodedValuesText}` +
-      (parsed.warnings.length > 0 ? `\n\nWarnings: ${parsed.warnings.join(' | ')}` : '')
-  );
-
-  return convertParsedFFXToPreset(parsed, file.name);
 }
 
 // -----------------------------------------------------------------------------

@@ -66,8 +66,7 @@ import {
   BUILTIN_FFX_PRESETS,
   type AlteoFfxPreset,
   applyFfxPresetToLayer,
-  parseFFXFile,
-  convertParsedFFXToPreset,
+  parseFfxFile,
 } from './engine/ffxPreset';
 import {
   assignLayerParent,
@@ -608,44 +607,7 @@ export default function App() {
   const handleFfxFileDirect = useCallback(
     async (file: File) => {
       try {
-        const parsed = await parseFFXFile(file);
-        console.log('ParsedFFX JSON:', JSON.stringify(parsed, null, 2));
-
-        const effectNamesList = parsed.effects.map((e) =>
-          e.isThirdParty ? `${e.matchName} (Third-Party)` : e.matchName
-        );
-        const effectNamesText = effectNamesList.length > 0 ? effectNamesList.join(', ') : 'None';
-
-        const transformPropsList = parsed.transforms.map((t) => t.matchName);
-        const allTransformNames =
-          transformPropsList.length > 0
-            ? transformPropsList
-            : parsed.allProperties
-                .filter((p) => /Position|Scale|Rotate|Opacity/i.test(p.matchName))
-                .map((p) => p.matchName);
-        const transformPropsText =
-          allTransformNames.length > 0
-            ? Array.from(new Set(allTransformNames)).join(', ')
-            : 'None';
-
-        const decodedValues = parsed.allProperties.flatMap((p) => [
-          ...p.staticValues,
-          ...p.keyframes.flatMap((k) => k.values),
-        ]);
-        const decodedValuesText =
-          decodedValues.length > 0
-            ? `${decodedValues.length} value(s) [${decodedValues.slice(0, 8).join(', ')}${decodedValues.length > 8 ? '...' : ''}]`
-            : 'None';
-
-        alert(
-          `FFX Loaded: ${file.name}\n\n` +
-            `Effects (${parsed.effects.length}): ${effectNamesText}\n` +
-            `Transforms (${allTransformNames.length}): ${transformPropsText}\n` +
-            `Decoded Values: ${decodedValuesText}` +
-            (parsed.warnings.length > 0 ? `\n\nWarnings:\n${parsed.warnings.join('\n')}` : '')
-        );
-
-        const preset = convertParsedFFXToPreset(parsed, file.name);
+        const preset = await parseFfxFile(file);
         await handleImportFfxPreset(preset);
 
         const currentLayers = latestActiveProjectRef.current.composition.layers;
@@ -688,7 +650,7 @@ export default function App() {
           setImportBanner(`Created Adjustment layer with FFX "${preset.name}"`);
         }
       } catch (err: any) {
-        alert('FFX Error: ' + (err?.message || String(err)));
+        setImportBanner(`FFX import failed: ${err?.message || String(err)}`);
       }
     },
     [handleImportFfxPreset, mutateComposition, selectedLayerId]
