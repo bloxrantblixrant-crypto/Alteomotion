@@ -1,0 +1,151 @@
+name: Build iOS IPA
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "*.zip"
+  workflow_run:
+    workflows: ["Unpack source zip"]
+    types: [completed]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-ipa
+  cancel-in-progress: true
+
+jobs:
+  build-ipa:
+    runs-on: macos-latest
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    env:
+      CI: true
+      CAPACITOR_TELEMETRY: false
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check app source is present
+        id: check
+        run: |
+          if [ -f package.json ]; then
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No package.json yet (zip not unpacked). Skipping."
+          fi
+
+      - name: Set up Bun
+        if: steps.check.outputs.ok == 'true'
+        uses: oven-sh/setup-bun@v2
+
+      - name: Set up Node.js 22
+        if: steps.check.outputs.ok == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Install dependencies and build web bundle
+        if: steps.check.outputs.ok == 'true'
+        run: |
+          bun install
+          bunx vite build --base=./
+          rm -f dist/alteo-studio-source.zip
+
+      - name: Configure Capacitor & generate iOS Xcode project
+        if: steps.check.outputs.ok == 'true'
+        run: |
+          bun add @capacitor/core@^7 @capacitor/cli@^7 @capacitor/ios@^7
+          if [ ! -f capacitor.config.json ]; then
+            cat > capacitor.config.json <<'EOF'
+          {
+            "appId": "com.alteomotion.studio",
+            "appName": "ALTEO AE",
+            "webDir": "dist",
+            "server": {
+              "androidScheme": "https",
+              "iosScheme": "capacitor"
+            },
+            "ios": {
+              "contentInset": "never",
+              "allowsLinkPreview": false
+            }
+          }
+          EOF
+          fi
+          rm -rf ios
+          npx cap add ios
+          npx cap sync ios
+
+      - name: Configure iOS Info.plist permissions
+        if: steps.check.outputs.ok == 'true'
+        run: |
+          python3 - <<'PY'
+          import plistlib
+          plist_path = "ios/App/App/Info.plist"
+          with open(plist_path, "rb") as f:
+              data = plistlib.load(f)
+          data["CFBundleDisplayName"] = "ALTEO AE"
+          data.setdefault("NSPhotoLibraryUsageDescription", "Import videos and images into your ALTEO AE compositions.")
+          data.setdefault("NSPhotoLibraryAddUsageDescription", "Save rendered videos and exports to your Photo Library.")
+          data.setdefault("NSCameraUsageDescription", "Capture video or photos directly into your project.")
+          data.setdefault("NSMicrophoneUsageDescription", "Record audio tracks and voiceovers.")
+          data["UIFileSharingEnabled"] = True
+          data["LSSupportsOpeningDocumentsInPlace"] = True
+          with open(plist_path, "wb") as f:
+              plistlib.dump(data, f)
+          PY
+
+      - name: Build unsigned iOS app & package IPA
+        if: steps.check.outputs.ok == 'true'
+        run: |
+          if [ -d "ios/App/App.xcworkspace" ]; then
+            TARGET_FLAG="-workspace ios/App/App.xcworkspace"
+          else
+            TARGET_FLAG="-project ios/App/App.xcodeproj"
+          fi
+          xcodebuild $TARGET_FLAG \
+            -scheme App \
+            -configuration Release \
+            -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
+            -derivedDataPath ios/build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGNING_IDENTITY="" \
+            build
+          APP_PATH="$(find ios/build/Build/Products/Release-iphoneos -maxdepth 1 -name '*.app' | head -n 1)"
+          if [ -z "$APP_PATH" ]; then
+            echo "Built .app bundle not found!"
+            exit 1
+          fi
+          mkdir -p Payload
+          cp -R "$APP_PATH" Payload/
+          zip -r -q Alteomotion.ipa Payload
+          rm -rf Payload
+          ls -lh Alteomotion.ipa
+
+      - name: Upload IPA artifact
+        if: steps.check.outputs.ok == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Alteomotion-IPA
+          path: Alteomotion.ipa
+          retention-days: 90
+
+      - name: Publish IPA to GitHub Releases
+        if: steps.check.outputs.ok == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ios-latest
+          name: Alteomotion iOS IPA
+          body: |
+            Latest iOS IPA build of **ALTEO AE** (`com.alteomotion.studio`).
+            Install on iPhone/iPad via AltStore, SideStore, or Sideloadly.
+
+            - Direct IPA download: `Alteomotion.ipa`
+            - Web version: https://bloxrantblixrant-crypto.github.io/Alteomotion/
+          files: Alteomotion.ipa
+          make_latest: false
