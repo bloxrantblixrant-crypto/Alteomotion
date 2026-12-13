@@ -1,0 +1,50 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  # The unpack workflow commits with GITHUB_TOKEN, which doesn't trigger push
+  # events, so run CI after it finishes too.
+  workflow_run:
+    workflows: ["Unpack source zip"]
+    types: [completed]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check app source is present
+        id: check
+        run: |
+          if [ -f package.json ]; then echo "ok=true" >> "$GITHUB_OUTPUT"; else echo "No package.json yet (zip not unpacked). Skipping."; fi
+
+      - uses: oven-sh/setup-bun@v2
+        if: steps.check.outputs.ok == 'true'
+
+      - name: Install dependencies
+        if: steps.check.outputs.ok == 'true'
+        run: bun install
+
+      - name: Typecheck
+        if: steps.check.outputs.ok == 'true'
+        run: bun run lint
+
+      - name: Unit tests (engine)
+        if: steps.check.outputs.ok == 'true'
+        run: bunx tsx --test src/engine/*.test.ts
+
+      - name: Build
+        if: steps.check.outputs.ok == 'true'
+        run: bunx vite build --base=./
