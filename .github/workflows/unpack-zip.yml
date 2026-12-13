@@ -1,0 +1,75 @@
+name: Unpack source zip
+
+# Upload alteo-studio-source.zip to the repo root (or any *.zip in the root).
+# This workflow extracts it into the repo root, deletes the zip, and commits the result.
+on:
+  push:
+    paths:
+      - "*.zip"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: unpack-zip
+  cancel-in-progress: false
+
+jobs:
+  unpack:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Extract zip(s) into repo root
+        id: extract
+        shell: bash
+        run: |
+          shopt -s nullglob
+          zips=(*.zip)
+          if [ ${#zips[@]} -eq 0 ]; then
+            echo "No zip in repo root (likely the cleanup commit). Nothing to do."
+            echo "found=false" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
+          for z in "${zips[@]}"; do
+            echo "Extracting $z"
+            tmp="$(mktemp -d)"
+            unzip -q "$z" -d "$tmp"
+
+            # Drop junk that zips from macOS often contain
+            rm -rf "$tmp/__MACOSX"
+            find "$tmp" -name ".DS_Store" -delete
+
+            # If everything is wrapped in a single top-level folder, unwrap it
+            entries=("$tmp"/* "$tmp"/.[!.]*)
+            existing=()
+            for e in "${entries[@]}"; do [ -e "$e" ] && existing+=("$e"); done
+            if [ ${#existing[@]} -eq 1 ] && [ -d "${existing[0]}" ]; then
+              src="${existing[0]}"
+            else
+              src="$tmp"
+            fi
+
+            # Never let the zip overwrite workflows (GITHUB_TOKEN can't push those)
+            rm -rf "$src/.github/workflows"
+
+            cp -a "$src"/. .
+            git rm -q --cached "$z" || true
+            rm -f "$z"
+          done
+          echo "found=true" >> "$GITHUB_OUTPUT"
+
+      - name: Commit and push extracted files
+        if: steps.extract.outputs.found == 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          if git diff --cached --quiet; then
+            echo "No changes to commit."
+          else
+            git commit -m "chore: unpack source zip"
+            git push
+          fi
