@@ -1,0 +1,6 @@
+{
+  "name": "ALTEO AE",
+  "description": "Professional After Effects-inspired mobile motion graphics and video editing workstation for iPhone.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,394 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // 2. Hardened Global Primitives
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isOwner(uid) {
+      return isSignedIn() && request.auth.uid == uid;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidUsername(name) {
+      return name is string && name.size() >= 3 && name.size() <= 24 && name.matches('^[a-z0-9._\\-]+$');
+    }
+
+    function isValidOptionalUrl(url, maxLen) {
+      return url is string && url.size() <= maxLen;
+    }
+
+    function isValidPublicProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'displayName', 'provider', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'uid',
+          'displayName',
+          'username',
+          'avatarUrl',
+          'avatarDataUrl',
+          'provider',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && isValidId(data.uid)
+        && data.displayName is string
+        && data.displayName.size() >= 1
+        && data.displayName.size() <= 64
+        && (!('username' in data) || isValidUsername(data.username))
+        && data.provider is string
+        && data.provider in ['password', 'apple.com', 'google.com']
+        && (!('avatarUrl' in data) || isValidOptionalUrl(data.avatarUrl, 512))
+        && (!('avatarDataUrl' in data) || (data.avatarDataUrl is string && data.avatarDataUrl.size() <= 120000))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUsernameClaim(data, handle) {
+      return data.keys().hasAll(['username', 'uid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['username', 'uid', 'createdAt', 'updatedAt'])
+        && data.username == handle
+        && isValidUsername(data.username)
+        && data.uid == request.auth.uid
+        && isValidId(data.uid)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPrivateUserInfo(data, userId) {
+      return data.keys().hasAll(['uid', 'email', 'emailVerified', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'emailVerified', 'createdAt', 'updatedAt'])
+        && data.uid == userId
+        && data.uid == request.auth.uid
+        && isValidId(data.uid)
+        && data.email is string
+        && data.email.size() >= 3
+        && data.email.size() <= 254
+        && data.emailVerified is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTagsList(tags) {
+      return tags is list
+        && tags.size() <= 6
+        && (tags.size() == 0 || (tags[0] is string && tags[0].size() <= 24));
+    }
+
+    function isValidWaveform(wf) {
+      return wf is list
+        && wf.size() <= 96
+        && (wf.size() == 0 || (wf[0] is number && wf[0] >= 0 && wf[0] <= 1));
+    }
+
+    function isValidEffectsList(effs) {
+      return effs is list
+        && effs.size() <= 24
+        && (effs.size() == 0 || effs[0] is map);
+    }
+
+    function isValidLibraryItem(data, itemId, isCreate) {
+      return data.keys().hasAll([
+          'id',
+          'ownerId',
+          'authorName',
+          'visibility',
+          'kind',
+          'title',
+          'description',
+          'tags',
+          'mimeType',
+          'fileSize',
+          'chunkCount',
+          'likesCount',
+          'downloadsCount',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'id',
+          'ownerId',
+          'authorName',
+          'visibility',
+          'kind',
+          'title',
+          'description',
+          'tags',
+          'mimeType',
+          'fileSize',
+          'durationSec',
+          'width',
+          'height',
+          'thumbnailDataUrl',
+          'mediaUrl',
+          'chunkCount',
+          'waveform',
+          'effectsPayload',
+          'ffxPresetPayload',
+          'chromaKeyHex',
+          'likesCount',
+          'downloadsCount',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.id == itemId
+        && isValidId(data.id)
+        && isValidId(data.ownerId)
+        && (!isCreate || data.ownerId == request.auth.uid)
+        && data.authorName is string
+        && data.authorName.size() >= 1
+        && data.authorName.size() <= 64
+        && data.visibility is string
+        && data.visibility in ['public', 'private']
+        && data.kind is string
+        && data.kind in ['asset', 'image', 'effects', 'ffx', 'video', 'greenscreen', 'sound']
+        && data.title is string
+        && data.title.size() >= 1
+        && data.title.size() <= 80
+        && data.description is string
+        && data.description.size() <= 400
+        && isValidTagsList(data.tags)
+        && data.mimeType is string
+        && data.mimeType.size() <= 120
+        && data.fileSize is number
+        && data.fileSize >= 0
+        && data.fileSize <= 268435456
+        && data.chunkCount is number
+        && data.chunkCount >= 0
+        && data.chunkCount <= 135
+        && data.likesCount is number
+        && data.likesCount >= 0
+        && data.downloadsCount is number
+        && data.downloadsCount >= 0
+        && (!('durationSec' in data) || (data.durationSec is number && data.durationSec >= 0 && data.durationSec <= 7200))
+        && (!('width' in data) || (data.width is number && data.width >= 1 && data.width <= 8192))
+        && (!('height' in data) || (data.height is number && data.height >= 1 && data.height <= 8192))
+        && (!('thumbnailDataUrl' in data) || (data.thumbnailDataUrl is string && data.thumbnailDataUrl.size() <= 350000))
+        && (!('mediaUrl' in data) || (data.mediaUrl is string && data.mediaUrl.size() <= 2048))
+        && (!('waveform' in data) || isValidWaveform(data.waveform))
+        && (!('effectsPayload' in data) || isValidEffectsList(data.effectsPayload))
+        && (!('ffxPresetPayload' in data) || (data.ffxPresetPayload is map && data.ffxPresetPayload.keys().size() <= 24))
+        && (!('chromaKeyHex' in data) || (data.chromaKeyHex is string && data.chromaKeyHex.size() <= 16))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidLibraryChunk(data, itemId) {
+      return data.keys().hasAll(['itemId', 'ownerId', 'visibility', 'index', 'data', 'createdAt'])
+        && data.keys().hasOnly(['itemId', 'ownerId', 'visibility', 'index', 'data', 'createdAt'])
+        && data.itemId == itemId
+        && isValidId(data.itemId)
+        && data.ownerId == request.auth.uid
+        && isValidId(data.ownerId)
+        && data.visibility is string
+        && data.visibility in ['public', 'private']
+        && data.index is number
+        && data.index >= 0
+        && data.index < 135
+        && data.data is string
+        && data.data.size() >= 1
+        && data.data.size() <= 550000
+        && data.createdAt is timestamp;
+    }
+
+    function isValidLibraryLike(data, itemId, userId) {
+      return data.keys().hasAll(['itemId', 'userId', 'createdAt'])
+        && data.keys().hasOnly(['itemId', 'userId', 'createdAt'])
+        && data.itemId == itemId
+        && isValidId(data.itemId)
+        && data.userId == userId
+        && data.userId == request.auth.uid
+        && isValidId(data.userId)
+        && data.createdAt is timestamp;
+    }
+
+    // 3. User Split Collections (Public Profile vs Private PII) & Username Registry
+    match /users/{userId}/public/profile {
+      allow get: if isSignedIn() && isValidId(userId);
+      allow create: if isOwner(userId)
+        && isValidId(userId)
+        && isValidPublicProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isOwner(userId)
+        && isValidId(userId)
+        && isValidPublicProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().provider == existing().provider
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName',
+          'username',
+          'avatarUrl',
+          'avatarDataUrl',
+          'updatedAt'
+        ]);
+      allow delete: if false;
+    }
+
+    match /users/{userId}/private/info {
+      allow get: if isOwner(userId) && isValidId(userId);
+      allow create: if isOwner(userId)
+        && isValidId(userId)
+        && isValidPrivateUserInfo(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isOwner(userId)
+        && isValidId(userId)
+        && isValidPrivateUserInfo(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['email', 'emailVerified', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    match /usernames/{username} {
+      allow get: if isSignedIn() && isValidUsername(username);
+      allow list: if false;
+      allow create: if isSignedIn()
+        && isValidUsername(username)
+        && isValidUsernameClaim(incoming(), username)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if false;
+      allow delete: if isSignedIn()
+        && isValidUsername(username)
+        && existing().uid == request.auth.uid;
+    }
+
+    // 4. Community Library Collection & Master-Gated Subcollections
+    match /libraryItems/{itemId} {
+      allow get: if isSignedIn()
+        && isValidId(itemId)
+        && (existing().visibility == 'public' || existing().ownerId == request.auth.uid);
+
+      allow list: if isSignedIn()
+        && (resource.data.visibility == 'public' || resource.data.ownerId == request.auth.uid);
+
+      allow create: if isVerifiedUser()
+        && isValidId(itemId)
+        && isValidLibraryItem(incoming(), itemId, true)
+        && incoming().likesCount == 0
+        && incoming().downloadsCount == 0
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(itemId)
+        && isValidLibraryItem(incoming(), itemId, false)
+        && incoming().id == existing().id
+        && incoming().ownerId == existing().ownerId
+        && incoming().kind == existing().kind
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action A: Owner edits title/description/tags/visibility
+          (
+            existing().ownerId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'description', 'tags', 'visibility', 'updatedAt'])
+          ) ||
+          // Action B: Verified user records a download/use (+1 atomically bounded)
+          (
+            existing().visibility == 'public'
+            && incoming().downloadsCount == existing().downloadsCount + 1
+            && incoming().diff(existing()).affectedKeys().hasOnly(['downloadsCount', 'updatedAt'])
+          ) ||
+          // Action C: Verified user adds a like atomically with likes subcollection doc
+          (
+            existing().visibility == 'public'
+            && incoming().likesCount == existing().likesCount + 1
+            && !exists(/databases/$(database)/documents/libraryItems/$(itemId)/likes/$(request.auth.uid))
+            && existsAfter(/databases/$(database)/documents/libraryItems/$(itemId)/likes/$(request.auth.uid))
+            && incoming().diff(existing()).affectedKeys().hasOnly(['likesCount', 'updatedAt'])
+          ) ||
+          // Action D: Verified user removes their like atomically with likes subcollection doc
+          (
+            existing().visibility == 'public'
+            && existing().likesCount > 0
+            && incoming().likesCount == existing().likesCount - 1
+            && exists(/databases/$(database)/documents/libraryItems/$(itemId)/likes/$(request.auth.uid))
+            && !existsAfter(/databases/$(database)/documents/libraryItems/$(itemId)/likes/$(request.auth.uid))
+            && incoming().diff(existing()).affectedKeys().hasOnly(['likesCount', 'updatedAt'])
+          )
+        );
+
+      allow delete: if isVerifiedUser()
+        && isValidId(itemId)
+        && existing().ownerId == request.auth.uid;
+
+      match /chunks/{chunkId} {
+        allow get: if isSignedIn()
+          && isValidId(itemId)
+          && isValidId(chunkId)
+          && (existing().visibility == 'public' || existing().ownerId == request.auth.uid);
+
+        allow list: if isSignedIn()
+          && (resource.data.visibility == 'public' || resource.data.ownerId == request.auth.uid);
+
+        allow create: if isVerifiedUser()
+          && isValidId(itemId)
+          && isValidId(chunkId)
+          && isValidLibraryChunk(incoming(), itemId)
+          && incoming().createdAt == request.time
+          && get(/databases/$(database)/documents/libraryItems/$(itemId)).data.ownerId == request.auth.uid;
+
+        allow update: if false;
+
+        allow delete: if isVerifiedUser()
+          && isValidId(itemId)
+          && isValidId(chunkId)
+          && existing().ownerId == request.auth.uid;
+      }
+
+      match /likes/{userId} {
+        allow get: if isSignedIn()
+          && isValidId(itemId)
+          && isValidId(userId)
+          && (userId == request.auth.uid || get(/databases/$(database)/documents/libraryItems/$(itemId)).data.visibility == 'public');
+
+        allow create: if isVerifiedUser()
+          && isValidId(itemId)
+          && isValidId(userId)
+          && isValidLibraryLike(incoming(), itemId, userId)
+          && incoming().createdAt == request.time
+          && get(/databases/$(database)/documents/libraryItems/$(itemId)).data.visibility == 'public'
+          && getAfter(/databases/$(database)/documents/libraryItems/$(itemId)).data.likesCount
+             == get(/databases/$(database)/documents/libraryItems/$(itemId)).data.likesCount + 1;
+
+        allow update: if false;
+
+        allow delete: if isVerifiedUser()
+          && isValidId(itemId)
+          && isValidId(userId)
+          && userId == request.auth.uid
+          && getAfter(/databases/$(database)/documents/libraryItems/$(itemId)).data.likesCount
+             == get(/databases/$(database)/documents/libraryItems/$(itemId)).data.likesCount - 1;
+      }
+    }
+  }
+}
