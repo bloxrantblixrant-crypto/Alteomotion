@@ -1,0 +1,146 @@
+name: Build Android APK
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - "*.zip"
+  workflow_run:
+    workflows: ["Unpack source zip"]
+    types: [completed]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-apk
+  cancel-in-progress: true
+
+jobs:
+  build-apk:
+    runs-on: ubuntu-latest
+    if: github.event_name != 'workflow_run' || github.event.workflow_run.conclusion == 'success'
+    env:
+      CI: true
+      CAPACITOR_TELEMETRY: false
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Check app source is present
+        id: check
+        run: |
+          if [ -f package.json ]; then
+            echo "ok=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "No package.json yet (zip not unpacked). Skipping."
+          fi
+
+      - name: Set up Bun
+        if: steps.check.outputs.ok == 'true'
+        uses: oven-sh/setup-bun@v2
+
+      - name: Set up Node.js 22
+        if: steps.check.outputs.ok == 'true'
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+
+      - name: Set up Java 21
+        if: steps.check.outputs.ok == 'true'
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - name: Install dependencies and build web bundle
+        if: steps.check.outputs.ok == 'true'
+        run: |
+          bun install
+          bunx vite build --base=./
+          rm -f dist/alteo-studio-source.zip
+
+      - name: Configure Capacitor & generate Android project
+        if: steps.check.outputs.ok == 'true'
+        run: |
+          bun add @capacitor/core@^7 @capacitor/cli@^7 @capacitor/android@^7
+          if [ ! -f capacitor.config.json ]; then
+            cat > capacitor.config.json <<'EOF'
+          {
+            "appId": "com.alteomotion.studio",
+            "appName": "ALTEO AE",
+            "webDir": "dist",
+            "server": {
+              "androidScheme": "https"
+            },
+            "android": {
+              "allowMixedContent": true,
+              "captureInput": true
+            }
+          }
+          EOF
+          fi
+          rm -rf android
+          npx cap add android
+          npx cap sync android
+
+      - name: Configure Android permissions
+        if: steps.check.outputs.ok == 'true'
+        run: |
+          python3 - <<'PY'
+          import xml.etree.ElementTree as ET
+          manifest_path = "android/app/src/main/AndroidManifest.xml"
+          ET.register_namespace("android", "http://schemas.android.com/apk/res/android")
+          tree = ET.parse(manifest_path)
+          root = tree.getroot()
+          ns = "{http://schemas.android.com/apk/res/android}"
+          existing = {el.get(ns + "name") for el in root.findall("uses-permission")}
+          perms = [
+              ("android.permission.INTERNET", None),
+              ("android.permission.READ_MEDIA_IMAGES", None),
+              ("android.permission.READ_MEDIA_VIDEO", None),
+              ("android.permission.READ_MEDIA_AUDIO", None),
+              ("android.permission.READ_EXTERNAL_STORAGE", "32"),
+              ("android.permission.WRITE_EXTERNAL_STORAGE", "29"),
+          ]
+          for perm, max_sdk in perms:
+              if perm not in existing:
+                  el = ET.SubElement(root, "uses-permission")
+                  el.set(ns + "name", perm)
+                  if max_sdk:
+                      el.set(ns + "maxSdkVersion", max_sdk)
+          tree.write(manifest_path, encoding="utf-8", xml_declaration=True)
+          PY
+
+      - name: Build Android APK
+        if: steps.check.outputs.ok == 'true'
+        run: |
+          cd android
+          chmod +x gradlew
+          ./gradlew assembleDebug
+          cd ..
+          cp android/app/build/outputs/apk/debug/app-debug.apk Alteomotion.apk
+          ls -lh Alteomotion.apk
+
+      - name: Upload APK artifact
+        if: steps.check.outputs.ok == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: Alteomotion-APK
+          path: Alteomotion.apk
+          retention-days: 90
+
+      - name: Publish APK to GitHub Releases
+        if: steps.check.outputs.ok == 'true'
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: latest
+          name: Alteomotion Android APK
+          body: |
+            Latest Android APK build of **ALTEO AE** (`com.alteomotion.studio`).
+
+            - Direct APK download: `Alteomotion.apk`
+            - Web version: https://bloxrantblixrant-crypto.github.io/Alteomotion/
+          files: Alteomotion.apk
+          make_latest: true
